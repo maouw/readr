@@ -27,6 +27,19 @@
 #'   the column names exactly.
 #' @param .default Any named columns not explicitly overridden in `...`
 #'   will be read with this column type.
+#' @param .cols A list of formulas specifying column types by pattern using
+#'   tidyselect syntax. Each formula should have a tidyselect expression on
+#'   the left-hand side and a column type specification on the right-hand side.
+#'   For example: `list(starts_with("date") ~ col_date())`.
+#'
+#'   When a column matches multiple patterns, the last matching pattern wins.
+#'   Explicit column specifications (in `...`) always take precedence over
+#'   pattern-based specifications.
+#'
+#'   Available tidyselect helpers: [tidyselect::starts_with()],
+#'   [tidyselect::ends_with()], [tidyselect::contains()],
+#'   [tidyselect::matches()], [tidyselect::num_range()],
+#'   [tidyselect::everything()], [tidyselect::last_col()].
 #' @export
 #' @examples
 #' cols(a = col_integer())
@@ -51,7 +64,13 @@
 #' t3 <- t1
 #' t3$cols <- c(t1$cols, t2$cols)
 #' t3
-cols <- function(..., .default = col_guess()) {
+#'
+#' # Use .cols with tidyselect patterns to specify types for multiple columns
+#' cols(.cols = list(
+#'   starts_with("date") ~ col_date(),
+#'   ends_with("_id") ~ col_character()
+#' ))
+cols <- function(..., .default = col_guess(), .cols = NULL) {
   if (edition_first()) {
     col_types <- list(...)
     is_character <- vapply(col_types, is.character, logical(1))
@@ -61,9 +80,13 @@ cols <- function(..., .default = col_guess()) {
       .default <- col_concise(.default)
     }
 
-    return(col_spec(col_types, .default))
+    if (!is.null(.cols)) {
+      .cols <- validate_col_patterns(.cols)
+    }
+
+    return(col_spec(col_types, .default, patterns = .cols))
   }
-  vroom::cols(..., .default = .default)
+  vroom::cols(..., .default = .default, .cols = .cols)
 }
 
 #' @export
@@ -75,7 +98,7 @@ cols_only <- function(...) {
 
 # col_spec ----------------------------------------------------------------
 
-col_spec <- function(col_types, default = col_guess()) {
+col_spec <- function(col_types, default = col_guess(), patterns = NULL) {
   stopifnot(is.list(col_types))
   stopifnot(is.collector(default))
 
@@ -91,10 +114,102 @@ col_spec <- function(col_types, default = col_guess()) {
   structure(
     list(
       cols = col_types,
-      default = default
+      default = default,
+      patterns = patterns
     ),
     class = "col_spec"
   )
+}
+
+#' Validate column type patterns
+#' @param patterns A list of formulas
+#' @param call The calling environment for error reporting
+#' @return The validated patterns list
+#' @noRd
+validate_col_patterns <- function(patterns, call = rlang::caller_env()) {
+  if (!is.list(patterns)) {
+    cli::cli_abort(
+      "{.arg .cols} must be a list of formulas, not {rlang::obj_type_friendly(patterns)}.",
+      call = call
+    )
+  }
+
+  for (i in seq_along(patterns)) {
+    p <- patterns[[i]]
+    if (!rlang::is_formula(p)) {
+      cli::cli_abort(
+        c(
+          "{.arg .cols} elements must be formulas like {.code starts_with(\"x\") ~ col_character()}.",
+          "x" = "Element {i} is {rlang::obj_type_friendly(p)}."
+        ),
+        call = call
+      )
+    }
+
+    # Validate RHS is a collector
+    rhs <- rlang::eval_tidy(rlang::f_rhs(p))
+    if (!is.collector(rhs)) {
+      cli::cli_abort(
+        c(
+          "Right-hand side of formula must be a column type specification.",
+          "x" = "Element {i} has invalid RHS: {.code {rlang::expr_deparse(rlang::f_rhs(p))}}."
+        ),
+        call = call
+      )
+    }
+  }
+
+  patterns
+}
+
+#' Resolve column type patterns against actual column names
+#' @param patterns A list of validated formulas
+#' @param col_names Character vector of actual column names
+#' @param call The calling environment for error reporting
+#' @return A named list of collectors for matched columns
+#' @noRd
+resolve_col_patterns <- function(patterns, col_names, call = rlang::caller_env()) {
+  if (is.null(patterns) || length(patterns) == 0) {
+    return(list())
+  }
+
+  resolved <- list()
+  matched_any <- logical(length(patterns))
+
+  for (i in seq_along(patterns)) {
+    p <- patterns[[i]]
+    selector <- rlang::f_lhs(p)
+    collector <- rlang::eval_tidy(rlang::f_rhs(p))
+
+    # Use tidyselect to resolve the pattern
+    selected <- tidyselect::eval_select(
+      selector,
+      data = stats::setNames(seq_along(col_names), col_names),
+      allow_empty = TRUE,
+      error_call = call
+    )
+
+    matched_any[i] <- length(selected) > 0
+
+    # Add resolved names (later patterns override earlier ones)
+    for (nm in names(selected)) {
+      resolved[[nm]] <- collector
+    }
+  }
+
+  # Warn about patterns that matched nothing
+  if (any(!matched_any)) {
+    unmatched_idx <- which(!matched_any)
+    cli::cli_warn(
+      c(
+        "Some column type patterns did not match any columns.",
+        "x" = "Pattern{?s} at position{?s} {unmatched_idx} matched no columns."
+      ),
+      call = call
+    )
+  }
+
+  resolved
 }
 
 is.col_spec <- function(x) inherits(x, "col_spec")
@@ -498,6 +613,18 @@ col_spec_standardise <- function(
   # Figure out column types ----------------------------------------------------
 
   spec <- as.col_spec(col_types)
+
+  # Resolve patterns if present (before standard matching)
+  if (!is.null(spec$patterns) && length(col_names) > 0) {
+    pattern_resolved <- resolve_col_patterns(spec$patterns, col_names)
+    # Merge: explicit types take precedence over pattern-resolved types
+    for (nm in names(pattern_resolved)) {
+      if (!(nm %in% names(spec$cols))) {
+        spec$cols[[nm]] <- pattern_resolved[[nm]]
+      }
+    }
+  }
+
   type_names <- names(spec$cols)
 
   spec$skip <- skip

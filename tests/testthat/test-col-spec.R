@@ -287,3 +287,128 @@ test_that("`show_col_types` controls col spec printing", {
     out <- read_csv(readr_example("mtcars.csv"), show_col_types = FALSE)
   )
 })
+
+# Tests for .cols pattern-based column type specification
+test_that(".cols with tidyselect patterns works", {
+  skip_if(edition_first())
+
+  data <- read_csv(I("abc_1,abc_2,def_1,def_2\n1,2,3,4"), col_types = cols(
+    .cols = list(
+      starts_with("abc") ~ col_character(),
+      starts_with("def") ~ col_integer()
+    )
+  ), show_col_types = FALSE)
+  expect_type(data$abc_1, "character")
+  expect_type(data$abc_2, "character")
+  expect_type(data$def_1, "integer")
+  expect_type(data$def_2, "integer")
+})
+
+test_that("explicit column types override .cols patterns", {
+  skip_if(edition_first())
+
+  data <- read_csv(I("abc_1,abc_2\n1,2"), col_types = cols(
+    abc_1 = col_integer(),
+    .cols = list(starts_with("abc") ~ col_character())
+  ), show_col_types = FALSE)
+  expect_type(data$abc_1, "integer") # Explicit wins
+  expect_type(data$abc_2, "character") # Pattern applies
+})
+
+test_that("later .cols patterns override earlier ones", {
+  skip_if(edition_first())
+
+  data <- read_csv(I("abc_date,abc_num\n2024-01-01,123"), col_types = cols(
+    .cols = list(
+      starts_with("abc") ~ col_character(),
+      ends_with("_date") ~ col_date()
+    )
+  ), show_col_types = FALSE)
+  expect_s3_class(data$abc_date, "Date") # Later pattern wins
+  expect_type(data$abc_num, "character")
+})
+
+test_that(".cols warns for unmatched patterns", {
+  skip_if(edition_first())
+
+  expect_warning(
+    read_csv(I("x,y\n1,2"), col_types = cols(
+      .cols = list(starts_with("nonexistent") ~ col_character())
+    ), show_col_types = FALSE),
+    "did not match"
+  )
+})
+
+test_that(".cols works with .default", {
+  skip_if(edition_first())
+
+  data <- read_csv(I("abc_1,def_1,xyz_1\n1,2,3"), col_types = cols(
+    .cols = list(starts_with("abc") ~ col_character()),
+    .default = col_integer()
+  ), show_col_types = FALSE)
+  expect_type(data$abc_1, "character")
+  expect_type(data$def_1, "integer")
+  expect_type(data$xyz_1, "integer")
+})
+
+test_that(".cols works with matches()", {
+  skip_if(edition_first())
+
+  data <- read_csv(I("x1,x2,y1,y2\na,b,c,d"), col_types = cols(
+    .cols = list(matches("^x") ~ col_factor(levels = c("a", "b")))
+  ), show_col_types = FALSE)
+  expect_s3_class(data$x1, "factor")
+  expect_s3_class(data$x2, "factor")
+  expect_type(data$y1, "character")
+})
+
+test_that(".cols works with contains()", {
+  skip_if(edition_first())
+
+  data <- read_csv(I("abc_id,def_id,ghi\n1,2,3"), col_types = cols(
+    .cols = list(contains("_id") ~ col_character())
+  ), show_col_types = FALSE)
+  expect_type(data$abc_id, "character")
+  expect_type(data$def_id, "character")
+  expect_type(data$ghi, "double")
+})
+
+test_that(".cols errors for non-list input", {
+  skip_if(edition_first())
+
+  expect_snapshot(
+    cols(.cols = "not a list"),
+    error = TRUE
+  )
+})
+
+test_that(".cols errors for non-formula elements", {
+  skip_if(edition_first())
+
+  expect_snapshot(
+    cols(.cols = list("not a formula")),
+    error = TRUE
+  )
+})
+
+test_that(".cols errors for invalid RHS", {
+  skip_if(edition_first())
+
+  expect_snapshot(
+    cols(.cols = list(starts_with("x") ~ "invalid")),
+    error = TRUE
+  )
+})
+
+# Edition 1 tests for .cols
+test_that(".cols patterns work with Edition 1", {
+  skip_if(!edition_first())
+
+  data <- with_edition(1, {
+    read_csv(I("abc_1,abc_2,def\n1,2,3"), col_types = cols(
+      .cols = list(starts_with("abc") ~ col_character())
+    ))
+  })
+  expect_type(data$abc_1, "character")
+  expect_type(data$abc_2, "character")
+})

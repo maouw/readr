@@ -37,6 +37,7 @@ Imports:
     R6,
     rlang,
     tibble,
+    tidyselect,
     utils,
     vroom (>= 1.6.7.9000),
     withr
